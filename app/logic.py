@@ -5,7 +5,10 @@
 - 迟滞（hysteresis）：进入阈值 enter 与退出阈值 exit 不同，避免边界抖动反复触发。
 - 冷却（cooldown）：同类事件触发后一段时间内不重复创建。
 
-离线判定使用「服务端接收时间」last_report_at，避免批量补传的旧样本时间被误判为在线。
+可靠性要点：
+- 持续窗口按"清洗后的有效时间增量"累计：相邻样本 ts 倒退或单步跳变过大（时钟未同步/跳变）
+  时忽略该步增量（累加 0），避免时钟异常把持续时长算错导致漏报或误报。
+- 离线判定使用「服务端接收时间」last_report_at，避免批量补传的旧样本时间被误判为在线。
 """
 import math
 import threading
@@ -81,8 +84,28 @@ def validate_ingest(payload):
     return device_id.strip(), source, clean
 
 
+def detect_clock_anomaly(prev_ts, samples, tolerance=None):
+    """检测设备时间戳倒退（时钟未同步/跳变）。返回 True 表示异常。
+
+    - 与上一批最后一条 ts 比较：明显倒退视为异常；
+    - 批内出现倒退视为异常。
+    仅检测"倒退"，正向大间隔可能是正常离线断档，不在此判为异常。
+    """
+    tol = config.CLOCK_JUMP_TOLERANCE_S if tolerance is None else tolerance
+    if prev_ts is not None and samples:
+        if samples[0]["ts"] < prev_ts - tol:
+            return True
+    for i in range(1, len(samples)):
+        if samples[i]["ts"] < samples[i - 1]["ts"] - tol:
+            return True
+    return False
+
+
 class AlertEngine:
-    """按设备维护倾斜/振动候选状态，产出事件。线程安全。"""
+    """按设备维护倾斜/振动候选状态，产出事件。线程安全。
+
+    持续窗口以"清洗后有效时间增量"累计（dwell），对时钟跳变/倒退具有防御性。
+    """
 
     def __init__(self, db):
         self.db = db
@@ -93,11 +116,25 @@ class AlertEngine:
         st = self._state.get(device_id)
         if st is None:
             st = {
-                "tilt": {"cand_start": None, "fired": False},
-                "vibration": {"cand_start": None, "fired": False},
+                "tilt": {"last_ts": None, "dwell": 0.0, "fired": False, "cand_start": None},
+                "vibration": {"last_ts": None, "dwell": 0.0, "fired": False, "cand_start": None},
             }
             self._state[device_id] = st
         return st
+
+    @staticmethod
+    def _step_dt(st, ts, max_step):
+        """计算本步有效时间增量：倒退或跳变过大返回 0，并始终推进 last_ts。"""
+        last = st["last_ts"]
+        st["last_ts"] = ts
+        if last is None:
+            return 0.0
+        dt = ts - last
+        if dt <= 0:
+            return 0.0
+        if dt > max_step:
+            return 0.0
+        return dt
 
     def _maybe_event(self, device_id, etype, value, ts, cfg, now):
         """在满足条件时幂等创建事件。返回事件 dict 或 None。"""
@@ -106,12 +143,17 @@ class AlertEngine:
             enter, exit_, window = cfg["tilt_enter_deg"], cfg["tilt_exit_deg"], cfg["tilt_window_s"]
         else:
             enter, exit_, window = cfg["vib_enter_g"], cfg["vib_exit_g"], cfg["vib_window_s"]
+        max_step = cfg.get("max_step_s", 5.0)
 
         created = None
+        dt = self._step_dt(st, ts, max_step)
+
         if value >= enter:
             if st["cand_start"] is None:
                 st["cand_start"] = ts
-            if not st["fired"] and (ts - st["cand_start"]) >= window:
+                st["dwell"] = 0.0
+            st["dwell"] += dt
+            if not st["fired"] and st["dwell"] >= window:
                 st["fired"] = True
                 active = self.db.list_active_events(device_id=device_id, etype=etype)
                 if not active:
@@ -124,21 +166,24 @@ class AlertEngine:
                     if not in_cooldown:
                         eid = f"{etype}:{device_id}:{int(st['cand_start'])}"
                         severity = "warning"
-                        if etype == "tilt" and value >= enter * 2:
-                            severity = "critical"
-                        if etype == "vibration" and value >= enter * 2:
+                        if value >= enter * 2:
                             severity = "critical"
                         ev, is_new = self.db.create_event(
                             device_id, eid, etype, severity,
                             started_at=st["cand_start"], detected_at=now,
                             detail={"trigger_value": round(value, 3),
-                                    "threshold": enter, "unit": "deg" if etype == "tilt" else "g"},
+                                    "threshold": enter, "unit": "deg" if etype == "tilt" else "g",
+                                    "dwell_s": round(st["dwell"], 2)},
                         )
                         if is_new:
                             created = ev
         elif value < exit_:
+            # 迟滞：低于退出阈值才重置
             st["cand_start"] = None
+            st["dwell"] = 0.0
             st["fired"] = False
+        # 介于退出与进入之间：保持候选与已累计时长（迟滞带）
+
         return created
 
     def process_new_samples(self, device_id, samples):
@@ -171,7 +216,7 @@ class AlertEngine:
         return closed
 
     def check_offline(self, now=None):
-        """扫描所有设备，对超时未上报者创建离线事件，对恢复者关闭离线事件。"""
+        """扫描所有设备，对超时未上报者创建离线事件。"""
         now = now if now is not None else time.time()
         cfg = self.db.get_config()
         timeout = cfg["offline_timeout_s"]

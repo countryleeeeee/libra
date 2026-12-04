@@ -129,7 +129,7 @@ class Database:
         received_at = received_at if received_at is not None else time.time()
         with self._lock:
             row = self._conn.execute(
-                "SELECT device_id, source FROM devices WHERE device_id=?",
+                "SELECT device_id, source, meta FROM devices WHERE device_id=?",
                 (device_id,),
             ).fetchone()
             if row is None:
@@ -137,14 +137,22 @@ class Database:
                     "INSERT INTO devices(device_id, source, name, last_report_at, "
                     "last_sample_ts, first_seen_at, meta) VALUES(?,?,?,?,?,?,?)",
                     (device_id, source, name or device_id, received_at,
-                     sample_ts, received_at, json.dumps(meta or {})),
+                     sample_ts, received_at, json.dumps(meta or {}, ensure_ascii=False)),
                 )
             else:
+                merged = {}
+                try:
+                    merged = json.loads(row["meta"] or "{}")
+                except (ValueError, TypeError):
+                    merged = {}
+                if meta:
+                    merged.update(meta)
                 self._conn.execute(
                     "UPDATE devices SET last_report_at=?, "
                     "last_sample_ts=COALESCE(?, last_sample_ts), "
-                    "name=COALESCE(?, name), source=? WHERE device_id=?",
-                    (received_at, sample_ts, name, row["source"] or source, device_id),
+                    "name=COALESCE(?, name), source=?, meta=? WHERE device_id=?",
+                    (received_at, sample_ts, name, row["source"] or source,
+                     json.dumps(merged, ensure_ascii=False), device_id),
                 )
             self._conn.commit()
 

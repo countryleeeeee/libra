@@ -4,7 +4,14 @@ const $ = (id) => document.getElementById(id);
 let STATE = null;
 let selectedDevice = null;
 let seriesCache = [];
-let demoPollTimer = null;
+let pollGeneration = 0;
+let seriesGeneration = 0;
+let seriesDevice = null;
+let demoBusy = false;
+let previousEventsMarkup = null;
+let connectionFailed = false;
+let exportedThisSession = false;
+
 
 const TYPE_LABEL = { tilt: "倾斜搬动", vibration: "快速振动", offline: "设备离线" };
 const STATUS_LABEL = { pending: "待处理", acknowledged: "已确认", closed: "已关闭" };
@@ -41,12 +48,20 @@ async function api(url, opts) {
 
 // ---------------- 轮询 ----------------
 async function fetchState() {
+  const generation = ++pollGeneration;
   try {
-    STATE = await api("/api/state");
+    const snapshot = await api("/api/state");
+    if (generation !== pollGeneration) return;
+    STATE = snapshot;
     setConn(true);
+    if (connectionFailed) setError(null);
+    connectionFailed = false;
     render();
   } catch (e) {
+    if (generation !== pollGeneration) return;
+    connectionFailed = true;
     setConn(false);
+    setError("无法连接后端：" + e.message + "（请确认服务已启动）");
   }
 }
 
@@ -56,9 +71,17 @@ function setConn(ok) {
   el.className = "env-tag " + (ok ? "ok" : "bad");
 }
 
+function setError(msg) {
+  const bar = $("errorBar");
+  if (msg) { bar.textContent = "⚠️ " + msg; bar.style.display = "block"; }
+  else { bar.style.display = "none"; }
+}
+
 // ---------------- 渲染 ----------------
 function render() {
   if (!STATE) return;
+  renderInfo();
+  renderReviewPath();
   renderOverview();
   renderDevices();
   syncChartDeviceSelect();
@@ -67,35 +90,73 @@ function render() {
   loadSeries();
 }
 
+function renderInfo() {
+  const info = STATE.info || {};
+  $("verTag").textContent = "v" + (STATE.version || "0.2-RC");
+  $("bindInfo").innerHTML = info.local_only
+    ? "<b>当前为本机私有运行</b>（127.0.0.1，未公网部署）；真机/模拟数据相互隔离。"
+    : "绑定地址：" + escapeHtml(info.bind_host || "") + "（自行评估网络暴露，本任务未公网部署）";
+}
+
+function renderReviewPath() {
+  const hasDemo = STATE.devices.some((d) => d.source === "sim") || Boolean(STATE.demo?.running);
+  const hasTrend = seriesCache.length > 0;
+  const hasEvent = STATE.events.length > 0;
+  const hasAck = STATE.events.some((e) => e.status === "acknowledged" || e.status === "closed");
+  const hasClose = STATE.events.some((e) => e.status === "closed");
+  const done = {
+    demo: hasDemo, trend: hasTrend, detect: hasEvent,
+    ack: hasAck, close: hasClose, export: exportedThisSession,
+  };
+  let firstPending = -1;
+  document.querySelectorAll("#reviewSteps li").forEach((li, i) => {
+    const k = li.getAttribute("data-step");
+    li.classList.remove("done", "active");
+    if (done[k]) li.classList.add("done");
+    else if (firstPending < 0) { firstPending = i; li.classList.add("active"); }
+  });
+}
+
 function renderOverview() {
   const devs = STATE.devices;
   const online = devs.filter((d) => d.online).length;
   const offline = devs.length - online;
   const pending = STATE.events.filter((e) => e.status === "pending").length;
+  const reals = devs.filter((d) => d.source === "real").length;
+  const sims = devs.filter((d) => d.source === "sim").length;
   $("overview").innerHTML = `
-    <div class="card accent"><div class="num">${devs.length}</div><div class="lbl">接入设备</div></div>
+    <div class="card accent"><div class="num">${devs.length}</div><div class="lbl">接入设备（真机 ${reals} / 模拟 ${sims}）</div></div>
     <div class="card ok"><div class="num">${online}</div><div class="lbl">在线</div></div>
     <div class="card danger"><div class="num">${offline}</div><div class="lbl">离线</div></div>
     <div class="card warn"><div class="num">${pending}</div><div class="lbl">待处理事件</div></div>`;
 }
 
 function renderDevices() {
+  if (!STATE) return;
   const box = $("devices");
-  if (!STATE.devices.length) {
-    box.innerHTML = `<div class="empty" style="position:static;padding:20px">暂无设备。点击下方「模拟演示」开始。</div>`;
+  const fs = $("filterSource").value;
+  let devs = STATE.devices;
+  if (fs) devs = devs.filter((d) => d.source === fs);
+  if (!devs.length) {
+    box.innerHTML = `<div class="empty" style="position:static;padding:20px">${STATE.devices.length ? "当前筛选下无设备" : "暂无设备。点击上方「开始模拟演示」生成模拟数据，或接入真机上报。"}</div>`;
     return;
   }
-  box.innerHTML = STATE.devices.map((d) => {
+  box.innerHTML = devs.map((d) => {
     const ls = d.last_sample || {};
+    const meta = d.meta || {};
     const hasPending = STATE.events.some((e) => e.device_id === d.device_id && e.status === "pending");
     const cls = !d.online ? "offline" : hasPending ? "pending" : "";
-    const srcTag = d.source === "sim" ? `<span class="tag sim">模拟演示</span>` : `<span class="tag real" style="background:#113026;color:#34d399">真机</span>`;
-    return `<div class="device ${cls}">
+    const srcTag = d.source === "sim"
+      ? `<span class="tag sim">模拟演示</span>`
+      : `<span class="tag real">真机</span>`;
+    const clockBadge = meta.clock_anomaly ? `<span class="badge clockbadge" title="检测到设备时间戳倒退">时钟异常</span>` : "";
+    const fw = meta.firmware_version ? ` · 固件 ${escapeHtml(String(meta.firmware_version))}` : "";
+    return `<div class="device ${cls} src-${d.source}">
       <div class="dhead">
-        <span class="did">${d.device_id} ${srcTag}</span>
-        <span class="badge ${d.online ? "online" : "offline"}">${d.online ? "在线" : "离线"}</span>
+        <span class="did">${escapeHtml(d.device_id)} ${srcTag}</span>
+        <span class="dhead-right"><span class="badge ${d.online ? "online" : "offline"}">${d.online ? "在线" : "离线"}</span>${clockBadge}</span>
       </div>
-      <div class="meta">最后上报：${relAgo(d.last_report_at)} · 来源：${d.source}</div>
+      <div class="meta">最后上报：${relAgo(d.last_report_at)} · 来源：${d.source}${fw}</div>
       <div class="metrics">
         <div class="metric">倾角<b>${ls.tilt != null ? ls.tilt.toFixed(1) + "°" : "—"}</b></div>
         <div class="metric">振动<b>${ls.vibration != null ? ls.vibration.toFixed(2) + "g" : "—"}</b></div>
@@ -111,7 +172,9 @@ function syncChartDeviceSelect() {
   const sel = $("chartDevice");
   const ids = STATE.devices.map((d) => d.device_id);
   const cur = sel.value;
-  sel.innerHTML = ids.map((id) => `<option value="${id}">${id}</option>`).join("");
+  if (Array.from(sel.options, (option) => option.value).join("\n") !== ids.join("\n")) {
+    sel.replaceChildren(...ids.map((id) => new Option(id, id)));
+  }
   if (ids.includes(cur)) sel.value = cur;
   else if (ids.length) sel.value = ids[0];
   selectedDevice = sel.value || null;
@@ -119,6 +182,7 @@ function syncChartDeviceSelect() {
 
 // ---------------- 事件 ----------------
 function renderEvents() {
+  if (!STATE) return;
   const fs = $("filterStatus").value;
   const ft = $("filterType").value;
   let evs = STATE.events;
@@ -126,12 +190,18 @@ function renderEvents() {
   if (ft) evs = evs.filter((e) => e.type === ft);
   const box = $("events");
   if (!evs.length) {
-    box.innerHTML = `<div class="empty" style="position:static;padding:18px">暂无事件</div>`;
+    updateEventsMarkup(box, `<div class="empty" style="position:static;padding:18px">${STATE.events.length ? "当前筛选下无事件" : "暂无事件。启动演示后将自动产生倾斜/振动/离线事件。"}</div>`);
     return;
   }
-  box.innerHTML = evs.map((e) => {
+  const statusOrder = { pending: 0, acknowledged: 1, closed: 2 };
+  const ordered = [...evs].sort((a, b) => statusOrder[a.status] - statusOrder[b.status]);
+  const devices = new Map(STATE.devices.map((device) => [device.device_id, device.source]));
+  updateEventsMarkup(box, ordered.map((e) => {
+    const source = devices.get(e.device_id);
+    const sourceTag = source === "sim" ? '<span class="tag sim">模拟演示</span>'
+      : source === "real" ? '<span class="tag real">真机</span>' : "";
     const disp = (e.dispositions || []).map((d) =>
-      `<div>· ${d.action === "note" ? "备注" : d.action === "acknowledge" ? "确认" : "关闭"} ${d.operator || ""} @ ${fmtTime(d.created_at)}${d.note ? "：" + escapeHtml(d.note) : ""}</div>`
+      `<div>· ${d.action === "note" ? "备注" : d.action === "acknowledge" ? "确认" : "关闭"} ${escapeHtml(d.operator || "")} @ ${fmtTime(d.created_at)}${d.note ? "：" + escapeHtml(d.note) : ""}</div>`
     ).join("") || `<div>· 暂无处置记录</div>`;
     const actions = [];
     if (e.status === "pending") actions.push(`<button class="btn small" onclick="ackEvent(${e.id})">确认</button>`);
@@ -139,14 +209,20 @@ function renderEvents() {
     actions.push(`<button class="btn small ghost" onclick="noteEvent(${e.id})">添加备注</button>`);
     return `<div class="event ${e.status}">
       <div class="ehead">
-        <span class="etype">${TYPE_LABEL[e.type] || e.type} <span style="font-size:12px;color:var(--muted)">${SEV_LABEL[e.severity] || e.severity} · ${e.device_id}</span></span>
+        <span class="etype">${TYPE_LABEL[e.type] || e.type} <span style="font-size:12px;color:var(--muted)">${SEV_LABEL[e.severity] || e.severity} · ${escapeHtml(e.device_id)}</span> ${sourceTag}</span>
         <span class="estatus ${e.status}">${STATUS_LABEL[e.status] || e.status}</span>
       </div>
       <div class="etime">开始 ${fmtTime(e.started_at)} · 检测 ${fmtTime(e.detected_at)}${e.acknowledged_at ? " · 确认 " + fmtTime(e.acknowledged_at) : ""}${e.closed_at ? " · 关闭 " + fmtTime(e.closed_at) : ""}</div>
       <div class="disp">${disp}</div>
       <div class="eactions">${actions.join("")}</div>
     </div>`;
-  }).join("");
+  }).join(""));
+}
+
+function updateEventsMarkup(box, markup) {
+  if (previousEventsMarkup === markup) return;
+  previousEventsMarkup = markup;
+  box.innerHTML = markup;
 }
 
 function escapeHtml(s) {
@@ -155,77 +231,96 @@ function escapeHtml(s) {
 
 async function ackEvent(id) {
   try { await api(`/api/events/${id}/ack`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operator: "值班员" }) }); await fetchState(); }
-  catch (e) { alert("确认失败：" + e.message); }
+  catch (e) { setError("确认失败：" + e.message); }
 }
 async function closeEvent(id) {
   const note = prompt("关闭事件备注（可留空）：", "现场已核实");
   if (note === null) return;
   try { await api(`/api/events/${id}/close`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operator: "值班员", note }) }); await fetchState(); }
-  catch (e) { alert("关闭失败：" + e.message); }
+  catch (e) { setError("关闭失败：" + e.message); }
 }
 async function noteEvent(id) {
   const note = prompt("添加处置备注：", "");
   if (!note) return;
   try { await api(`/api/events/${id}/note`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ operator: "值班员", note }) }); await fetchState(); }
-  catch (e) { alert("备注失败：" + e.message); }
+  catch (e) { setError("备注失败：" + e.message); }
 }
 
 // ---------------- 模拟演示 ----------------
 function renderDemo() {
-  const d = (STATE && STATE.demo) || {};
+  const status = STATE?.demo || {};
+  const d = status.running || STATE?.devices.some((device) => device.source === "sim") ? status : {};
   const fill = $("demoFill");
   fill.style.width = `${Math.round((d.progress || 0) * 100)}%`;
-  $("demoStatus").textContent = d.message || "空闲";
-  $("demoStart").disabled = !!d.running;
-  document.querySelectorAll("#demoSteps li").forEach((li) => {
-    li.classList.remove("active", "done");
-  });
+  const message = d.message || "空闲";
+  if ($("demoStatus").textContent !== message) $("demoStatus").textContent = message;
+  $("demoStart").disabled = demoBusy || !!d.running;
+  $("reviewReset").disabled = demoBusy || !!d.running;
   const order = ["rest", "tilt", "vibration", "offline", "recover"];
   const idx = order.indexOf(d.phase);
   document.querySelectorAll("#demoSteps li").forEach((li, i) => {
+    li.classList.remove("active", "done");
     if (idx >= 0 && i < idx) li.classList.add("done");
     if (idx >= 0 && i === idx) li.classList.add("active");
     if (d.phase === "done") li.classList.add("done");
   });
-  if (d.running && !demoPollTimer) {
-    demoPollTimer = setInterval(fetchState, 800);
-  } else if (!d.running && demoPollTimer) {
-    clearInterval(demoPollTimer);
-    demoPollTimer = null;
+}
+
+async function runDemoAction(action, failureMessage) {
+  if (!STATE || demoBusy) return;
+  demoBusy = true;
+  renderDemo();
+  setError(null);
+  try {
+    const result = await api(`/api/demo/${action}`, { method: "POST" });
+    if (!result.ok) throw new Error(result.message || "服务未完成操作");
+    if (action === "reset") {
+      selectedDevice = null;
+      seriesCache = [];
+      exportedThisSession = false;
+    }
+    await fetchState();
+  } catch (error) {
+    setError(failureMessage + error.message);
+  } finally {
+    demoBusy = false;
+    renderDemo();
   }
 }
 
-async function startDemo() {
-  try {
-    $("demoStart").disabled = true;
-    const res = await api("/api/demo/start", { method: "POST" });
-    if (!res.ok) alert(res.message || "启动失败");
-    await fetchState();
-  } catch (e) { alert("启动演示失败：" + e.message); $("demoStart").disabled = false; }
+function startDemo() {
+  return runDemoAction("start", "启动演示失败：");
 }
 
-async function resetDemo() {
-  if (!confirm("确认清空模拟设备的数据与事件？真机数据不受影响。")) return;
-  try { await api("/api/demo/reset", { method: "POST" }); selectedDevice = null; await fetchState(); }
-  catch (e) { alert("重置失败：" + e.message); }
+function resetDemo() {
+  if (!STATE || demoBusy || !confirm("确认清空模拟设备的数据与事件？真机数据不受影响。")) return;
+  return runDemoAction("reset", "重置失败：");
 }
 
 // ---------------- 趋势图 ----------------
 async function loadSeries() {
-  if (!selectedDevice) { seriesCache = []; drawChart(); return; }
+  const device = selectedDevice;
+  const generation = ++seriesGeneration;
+  if (seriesDevice !== device) {
+    seriesCache = [];
+    seriesDevice = device;
+    drawChart();
+  }
+  if (!device) return;
+  let series;
   try {
-    const res = await api(`/api/devices/${encodeURIComponent(selectedDevice)}/series?limit=4000`);
-    seriesCache = res.series || [];
-  } catch (e) { seriesCache = []; }
+    const latest = STATE.devices.find((item) => item.device_id === device)?.last_sample?.ts;
+    const query = new URLSearchParams({ limit: "4000" });
+    if (Number.isFinite(latest)) query.set("from", String(latest - 3600));
+    const response = await api(`/api/devices/${encodeURIComponent(device)}/series?${query}`);
+    series = response.series || [];
+  } catch {
+    return;
+  }
+  if (generation !== seriesGeneration || selectedDevice !== device) return;
+  seriesCache = series;
   drawChart();
-}
-
-function downsample(arr, max) {
-  if (arr.length <= max) return arr;
-  const step = Math.ceil(arr.length / max);
-  const out = [];
-  for (let i = 0; i < arr.length; i += step) out.push(arr[i]);
-  return out;
+  renderReviewPath();
 }
 
 const LINES = [
@@ -240,9 +335,9 @@ function drawChart() {
   const canvas = $("trend");
   const wrap = canvas.parentElement;
   const emptyEl = $("chartEmpty");
-  const data = downsample(seriesCache, 700);
+  const data = seriesCache;
   const W = wrap.clientWidth;
-  const H = 300;
+  const H = W < 460 ? 240 : 300;
   const dpr = window.devicePixelRatio || 1;
   canvas.width = W * dpr;
   canvas.height = H * dpr;
@@ -268,7 +363,6 @@ function drawChart() {
   const tsMin = rows[0].ts, tsMax = rows[rows.length - 1].ts;
   const xOf = (ts) => padL + (tsMax === tsMin ? 0 : ((ts - tsMin) / (tsMax - tsMin)) * plotW);
 
-  // 分组归一化
   const groups = {};
   const activeLines = LINES.filter((l) => l.on());
   activeLines.forEach((l) => {
@@ -289,45 +383,65 @@ function drawChart() {
     return padT + plotH - ((v - g.min) / (g.max - g.min)) * plotH;
   };
 
-  // 网格
   ctx.strokeStyle = "#233244"; ctx.lineWidth = 1;
   for (let i = 0; i <= 4; i++) {
     const y = padT + (plotH / 4) * i;
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(W - padR, y); ctx.stroke();
   }
-  // 时间轴标签
   ctx.fillStyle = "#8ba0b6"; ctx.font = "11px sans-serif"; ctx.textAlign = "center";
-  for (let i = 0; i <= 4; i++) {
-    const ts = tsMin + (tsMax - tsMin) * (i / 4);
-    const x = xOf(ts);
-    ctx.fillText(fmtTime(ts).replace("T+", "").replace("s", "s"), x, H - 8);
+  const timeTicks = W < 460 ? 2 : 4;
+  for (let i = 0; i <= timeTicks; i++) {
+    const ts = tsMin + (tsMax - tsMin) * (i / timeTicks);
+    const label = fmtTime(ts);
+    ctx.fillText(ts > 1e9 && W < 460 ? label.slice(-8) : label, xOf(ts), H - 8);
+    if (tsMin === tsMax) break;
   }
 
-  // 线
+  // 采样窗约为 1 秒，超过 3 秒的缺测不做连线插值。
+  const maxGap = 3;
+
   activeLines.forEach((l) => {
     ctx.strokeStyle = l.color;
     ctx.lineWidth = 1.6;
     ctx.beginPath();
     rows.forEach((r, i) => {
       const x = xOf(r.ts), y = yOf(r[l.key], l.group);
-      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+      if (i === 0 || r.ts - rows[i - 1].ts > maxGap) ctx.moveTo(x, y); else ctx.lineTo(x, y);
     });
     ctx.stroke();
   });
 
-  // 图例 + 量程
   $("legend").innerHTML = activeLines.map((l) => {
     const g = groups[l.group];
     return `<span><i style="background:${l.color}"></i>${l.label} <span style="color:#5f7488">[${g.min.toFixed(1)}~${g.max.toFixed(1)}]</span></span>`;
-  }).join("") + `<span style="color:#5f7488">各指标按自身量程缩放</span>`;
+  }).join("") + `<span style="color:#5f7488">同单位指标共用量程 · 断线处为缺测</span>`;
 }
 
 // ---------------- 导出 ----------------
-function exportCsv() {
+async function exportCsv() {
+  if (!STATE) return;
+  const button = $("exportBtn");
+  button.disabled = true;
+  setError(null);
   const params = new URLSearchParams();
-  const fs = $("filterStatus").value;
-  if (fs) params.set("status", fs);
-  window.location = "/api/export/events.csv?" + params.toString();
+  const status = $("filterStatus").value;
+  if (status) params.set("status", status);
+  try {
+    const response = await fetch("/api/export/events.csv?" + params);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const url = URL.createObjectURL(await response.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "events.csv";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    exportedThisSession = true;
+    renderReviewPath();
+  } catch (error) {
+    setError("导出失败：" + error.message);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 // ---------------- 事件绑定 ----------------
@@ -337,12 +451,13 @@ function bind() {
     $(id).addEventListener("change", drawChart));
   $("filterStatus").addEventListener("change", renderEvents);
   $("filterType").addEventListener("change", renderEvents);
+  $("filterSource").addEventListener("change", renderDevices);
   $("exportBtn").addEventListener("click", exportCsv);
   $("demoStart").addEventListener("click", startDemo);
-  $("demoReset").addEventListener("click", resetDemo);
+  $("reviewReset").addEventListener("click", resetDemo);
   window.addEventListener("resize", () => drawChart());
 }
 
 bind();
 fetchState();
-setInterval(fetchState, 1600);
+setInterval(fetchState, 1200);

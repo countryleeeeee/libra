@@ -85,6 +85,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._serve_static(path[len("/static/"):])
             if path == "/api/health":
                 return _json(self, 200, {"ok": True, "time": time.time()})
+            if path == "/api/system/info":
+                return _json(self, 200, SERVICE.info())
             if path == "/api/state":
                 return _json(self, 200, SERVICE.state())
             if path == "/api/devices":
@@ -253,7 +255,13 @@ def build_server(host=None, port=None):
 def main():
     httpd = build_server()
     host, port = httpd.server_address
-    print(f"仪安 CampusLab 服务已启动: http://{host}:{port}/")
+    local_only = config.HOST in ("127.0.0.1", "localhost")
+    shown = "127.0.0.1" if local_only else host
+    print(f"仪安 CampusLab {config.APP_VERSION} 服务已启动: http://{shown}:{port}/")
+    if local_only:
+        print("绑定模式: 仅本机可访问 (127.0.0.1)。异地真机联调请设 CAMPUSLAB_HOST=0.0.0.0")
+    else:
+        print(f"绑定模式: 对外监听 {host}:{port}（请自行评估网络暴露风险，本任务未做公网部署）")
     print(f"数据库: {SERVICE.db.path}")
     print(f"设备令牌校验: {'开启' if config.INGEST_TOKEN else '关闭(演示模式)'}")
     try:

@@ -1,10 +1,11 @@
 """业务服务层：封装数据库、告警引擎、入库与演示驱动，供 HTTP 与测试复用。"""
+import json
 import threading
 import time
 
 from . import config
 from .db import Database
-from .logic import AlertEngine, ValidationError, validate_ingest
+from .logic import AlertEngine, ValidationError, validate_ingest, detect_clock_anomaly
 from .simulator import Simulator, SIM_DEVICE_ID, SIM_SOURCE
 
 
@@ -29,9 +30,23 @@ class Service:
         device_id, source, samples = validate_ingest(payload)
         now = received_at if received_at is not None else time.time()
 
+        # 设备元数据（可选）：boot_id / firmware_version / clock_synced
+        meta_updates = {}
+        if isinstance(payload, dict):
+            for key in ("boot_id", "firmware_version", "clock_synced"):
+                if key in payload:
+                    meta_updates[key] = payload[key]
+
+        # 时钟跳变检测：设备 ts 明显倒退，记录 clock_anomaly（不拒绝数据，仅标注）
+        prev = self.db.device_last_sample(device_id)
+        prev_ts = prev["ts"] if prev else None
+        clock_anomaly = detect_clock_anomaly(prev_ts, samples)
+        if clock_anomaly:
+            meta_updates["clock_anomaly"] = True
+
         last_ts = samples[-1]["ts"] if samples else None
         self.db.touch_device(device_id, source, name=device_id,
-                             sample_ts=last_ts, received_at=now)
+                             sample_ts=last_ts, received_at=now, meta=meta_updates)
         # 恢复上报：自动关闭离线事件
         self.engine.handle_recovery(device_id, now=now)
 
@@ -45,14 +60,26 @@ class Service:
             "stored": len(new_samples),
             "duplicates": len(samples) - len(new_samples),
             "new_events": new_events,
+            "clock_anomaly": clock_anomaly,
         }
 
     # ---------------- queries ----------------
+    @staticmethod
+    def _parse_meta(dev):
+        meta = dev.get("meta")
+        if isinstance(meta, dict):
+            return meta
+        try:
+            return json.loads(meta or "{}")
+        except (ValueError, TypeError):
+            return {}
+
     def device_view(self, dev, now=None):
         now = now if now is not None else time.time()
         online = self.engine.device_online(dev, now=now)
         last = self.db.device_last_sample(dev["device_id"])
         view = dict(dev)
+        view["meta"] = self._parse_meta(dev)
         view["online"] = online
         view["last_sample"] = last
         view["status"] = "online" if online else "offline"
@@ -62,8 +89,19 @@ class Service:
         now = time.time()
         return [self.device_view(d, now) for d in self.db.list_devices()]
 
+    def info(self):
+        local_only = config.HOST in ("127.0.0.1", "localhost")
+        return {
+            "version": config.APP_VERSION,
+            "bind_host": config.HOST,
+            "local_only": local_only,
+            "token_required": bool(config.INGEST_TOKEN),
+            "clock_jump_tolerance_s": config.CLOCK_JUMP_TOLERANCE_S,
+            "time": time.time(),
+        }
+
     def state(self, now=None):
-        """前端一次拉取：设备、事件、配置、演示状态。"""
+        """前端一次拉取：设备、事件、配置、演示状态、系统信息。"""
         now = now if now is not None else time.time()
         self.engine.check_offline(now=now)
         devs = [self.device_view(d, now) for d in self.db.list_devices()]
@@ -72,10 +110,12 @@ class Service:
             e["dispositions"] = self.db.list_dispositions(e["id"])
         return {
             "server_time": now,
+            "version": config.APP_VERSION,
             "devices": devs,
             "events": events,
             "config": self.db.get_config(),
             "demo": dict(self._demo_state),
+            "info": self.info(),
         }
 
     def series(self, device_id, ts_from=None, ts_to=None, limit=2000):

@@ -7,29 +7,84 @@
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main">跳到主要内容</a>
   <header class="topbar">
     <div class="brand">
       <span class="logo">仪安</span>
       <div>
-        <h1>CampusLab｜实验室共享仪器异常搬动巡检</h1>
-        <p class="sub">ESP32 + ADXL345 演示平台 · 区分正常使用 / 异常倾斜与振动 / 设备掉线</p>
+        <h1>CampusLab</h1>
+        <p class="sub">实验室共享仪器巡检</p>
       </div>
     </div>
-    <div class="env-tag" id="connTag">连接中…</div>
+    <div class="topright">
+      <span class="env-tag" id="connTag">连接中…</span>
+      <span class="ver-tag" id="verTag">v0.2-RC</span>
+    </div>
   </header>
 
   <div class="banner">
-    ⚠️ 演示环境：本系统不控制真实仪器、不采集人脸/音频/定位；读数仅用于巡检提示，<b>不构成故障判定或搬走距离结论</b>。
-    当前 <b>未接入真机、未作公网部署</b>，仅本地私有运行验收。
+    ⚠️ 演示/评审环境：不控制真实仪器、不采集人脸/音频/定位；读数仅用于巡检提示，<b>不构成故障判定或搬走距离结论</b>。
+    <span id="bindInfo"></span>
   </div>
 
-  <main>
+  <div role="alert" id="errorBar" class="errorbar" style="display:none"></div>
+
+  <main id="main">
+    <section class="demo-panel panel" aria-labelledby="demoTitle">
+      <div class="demo-intro">
+        <span class="tag sim">模拟演示</span>
+        <h2 id="demoTitle">巡检工作台</h2>
+        <p>模拟设备将依次经历静置、倾斜、振动、离线和恢复。事件会显示在处置列表中。</p>
+        <div class="demo-buttons">
+          <button class="btn primary" id="demoStart" disabled>开始模拟演示</button>
+          <a class="btn ghost" href="#eventPanel">查看事件</a>
+        </div>
+      </div>
+      <div class="demo-monitor">
+        <div class="panel-head">
+          <h3>演示进度</h3>
+          <span id="demoStatus" class="demo-status" role="status">空闲</span>
+        </div>
+        <div class="demo-progress" aria-hidden="true"><div class="bar"><div class="fill" id="demoFill"></div></div></div>
+        <ol class="steps" id="demoSteps">
+          <li data-phase="rest">静置</li>
+          <li data-phase="tilt">倾斜</li>
+          <li data-phase="vibration">振动</li>
+          <li data-phase="offline">离线</li>
+          <li data-phase="recover">恢复</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- 评审可复跑路径 -->
+    <section class="panel review-panel">
+      <div class="panel-head">
+        <h2>评审操作进度</h2>
+        <button class="btn ghost small" id="reviewReset" disabled>重置演示数据</button>
+      </div>
+      <ol class="review-steps" id="reviewSteps">
+        <li data-step="demo"><span>1</span>启动演示</li>
+        <li data-step="trend"><span>2</span>数据趋势</li>
+        <li data-step="detect"><span>3</span>发现倾斜/振动/离线</li>
+        <li data-step="ack"><span>4</span>确认</li>
+        <li data-step="close"><span>5</span>关闭</li>
+        <li data-step="export"><span>6</span>导出</li>
+      </ol>
+    </section>
+
     <section class="cards" id="overview"></section>
 
     <section class="panel">
       <div class="panel-head">
         <h2>设备状态</h2>
-        <span class="hint">来源标签区分「模拟演示」与「真机」，始终可见</span>
+        <div class="controls">
+          <select id="filterSource" aria-label="设备来源">
+            <option value="">全部来源</option>
+            <option value="sim">模拟演示</option>
+            <option value="real">真机</option>
+          </select>
+          <span class="hint">来源标签区分「模拟演示 / 真机」，始终可见</span>
+        </div>
       </div>
       <div id="devices" class="device-grid"></div>
     </section>
@@ -38,9 +93,9 @@
       <div class="panel-head">
         <h2>趋势图</h2>
         <div class="controls">
-          <select id="chartDevice"></select>
-          <select id="chartRange">
-            <option value="all">全部时间</option>
+          <select id="chartDevice" aria-label="趋势设备"></select>
+          <select id="chartRange" aria-label="趋势时间范围">
+            <option value="all">最近 1 小时</option>
             <option value="30">最近 30 秒</option>
             <option value="60">最近 60 秒</option>
           </select>
@@ -51,61 +106,37 @@
       </div>
       <div class="chart-wrap">
         <canvas id="trend" height="300"></canvas>
-        <div id="chartEmpty" class="empty">暂无数据</div>
+        <div id="chartEmpty" class="empty">暂无数据 · 先点击上方「开始模拟演示」</div>
       </div>
       <div class="legend" id="legend"></div>
     </section>
 
-    <section class="panel">
+    <section class="panel" id="eventPanel">
       <div class="panel-head">
         <h2>事件与处置</h2>
         <div class="controls">
-          <select id="filterStatus">
+          <select id="filterStatus" aria-label="事件状态">
             <option value="">全部状态</option>
             <option value="pending">待处理</option>
             <option value="acknowledged">已确认</option>
             <option value="closed">已关闭</option>
           </select>
-          <select id="filterType">
+          <select id="filterType" aria-label="事件类型">
             <option value="">全部类型</option>
             <option value="tilt">倾斜</option>
             <option value="vibration">快速振动</option>
             <option value="offline">设备离线</option>
           </select>
-          <button class="btn ghost" id="exportBtn">导出 CSV</button>
+          <button class="btn ghost" id="exportBtn" title="CSV 按事件状态筛选导出">导出 CSV</button>
         </div>
       </div>
-      <div id="events" class="event-list"></div>
-    </section>
-
-    <section class="panel demo-panel">
-      <div class="panel-head">
-        <h2>模拟演示 <span class="tag sim">模拟演示</span></h2>
-        <span class="hint">点击后连后端真实驱动事件状态与告警（非静态假数据）</span>
-      </div>
-      <div class="demo-body">
-        <div class="demo-buttons">
-          <button class="btn primary" id="demoStart">▶ 开始模拟演示</button>
-          <button class="btn ghost" id="demoReset">重置模拟数据</button>
-        </div>
-        <div class="demo-progress">
-          <div class="bar"><div class="fill" id="demoFill"></div></div>
-          <div class="demo-status" id="demoStatus">空闲</div>
-        </div>
-        <ol class="steps" id="demoSteps">
-          <li data-phase="rest">静置</li>
-          <li data-phase="tilt">倾斜</li>
-          <li data-phase="vibration">振动</li>
-          <li data-phase="offline">离线</li>
-          <li data-phase="recover">恢复</li>
-        </ol>
-      </div>
+      <div class="event-list" id="events"></div>
     </section>
   </main>
 
   <footer class="foot">
-    仪安 CampusLab · 单设备闭环 MVP · 阈值仅为演示初值，需实测校准 ·
-    数据与处理记录持久化于本地 SQLite
+    仪安 CampusLab · v0.2-RC · 单设备闭环 · 阈值仅为演示初值，需实测校准 ·
+    数据与处理记录持久化于本地 SQLite · 默认仅本机可访问
   </footer>
 
   <script src="/static/app.js"></script>
