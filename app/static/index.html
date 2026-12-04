@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>仪安 CampusLab｜实验室共享仪器异常搬动巡检</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo">仪安</span>
+      <div>
+        <h1>CampusLab｜实验室共享仪器异常搬动巡检</h1>
+        <p class="sub">ESP32 + ADXL345 演示平台 · 区分正常使用 / 异常倾斜与振动 / 设备掉线</p>
+      </div>
+    </div>
+    <div class="env-tag" id="connTag">连接中…</div>
+  </header>
+
+  <div class="banner">
+    ⚠️ 演示环境：本系统不控制真实仪器、不采集人脸/音频/定位；读数仅用于巡检提示，<b>不构成故障判定或搬走距离结论</b>。
+    当前 <b>未接入真机、未作公网部署</b>，仅本地私有运行验收。
+  </div>
+
+  <main>
+    <section class="cards" id="overview"></section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>设备状态</h2>
+        <span class="hint">来源标签区分「模拟演示」与「真机」，始终可见</span>
+      </div>
+      <div id="devices" class="device-grid"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>趋势图</h2>
+        <div class="controls">
+          <select id="chartDevice"></select>
+          <select id="chartRange">
+            <option value="all">全部时间</option>
+            <option value="30">最近 30 秒</option>
+            <option value="60">最近 60 秒</option>
+          </select>
+          <label class="chk"><input type="checkbox" id="showTilt" checked /> 倾角</label>
+          <label class="chk"><input type="checkbox" id="showVib" checked /> 振动</label>
+          <label class="chk"><input type="checkbox" id="showAxes" /> 三轴</label>
+        </div>
+      </div>
+      <div class="chart-wrap">
+        <canvas id="trend" height="300"></canvas>
+        <div id="chartEmpty" class="empty">暂无数据</div>
+      </div>
+      <div class="legend" id="legend"></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2>事件与处置</h2>
+        <div class="controls">
+          <select id="filterStatus">
+            <option value="">全部状态</option>
+            <option value="pending">待处理</option>
+            <option value="acknowledged">已确认</option>
+            <option value="closed">已关闭</option>
+          </select>
+          <select id="filterType">
+            <option value="">全部类型</option>
+            <option value="tilt">倾斜</option>
+            <option value="vibration">快速振动</option>
+            <option value="offline">设备离线</option>
+          </select>
+          <button class="btn ghost" id="exportBtn">导出 CSV</button>
+        </div>
+      </div>
+      <div id="events" class="event-list"></div>
+    </section>
+
+    <section class="panel demo-panel">
+      <div class="panel-head">
+        <h2>模拟演示 <span class="tag sim">模拟演示</span></h2>
+        <span class="hint">点击后连后端真实驱动事件状态与告警（非静态假数据）</span>
+      </div>
+      <div class="demo-body">
+        <div class="demo-buttons">
+          <button class="btn primary" id="demoStart">▶ 开始模拟演示</button>
+          <button class="btn ghost" id="demoReset">重置模拟数据</button>
+        </div>
+        <div class="demo-progress">
+          <div class="bar"><div class="fill" id="demoFill"></div></div>
+          <div class="demo-status" id="demoStatus">空闲</div>
+        </div>
+        <ol class="steps" id="demoSteps">
+          <li data-phase="rest">静置</li>
+          <li data-phase="tilt">倾斜</li>
+          <li data-phase="vibration">振动</li>
+          <li data-phase="offline">离线</li>
+          <li data-phase="recover">恢复</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot">
+    仪安 CampusLab · 单设备闭环 MVP · 阈值仅为演示初值，需实测校准 ·
+    数据与处理记录持久化于本地 SQLite
+  </footer>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
