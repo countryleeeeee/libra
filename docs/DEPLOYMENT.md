@@ -16,7 +16,7 @@ python run.py
 | 变量 | 默认 | 说明 |
 |------|------|------|
 | `CAMPUSLAB_PORT` | 8000 | 监听端口 |
-| `CAMPUSLAB_HOST` | 0.0.0.0 | 监听地址 |
+| `CAMPUSLAB_HOST` | 127.0.0.1 | 默认仅接受本机访问 |
 | `CAMPUSLAB_INGEST_TOKEN` | 空 | 设备令牌；为空则不校验（演示模式） |
 | `CAMPUSLAB_DB` | ./data/campuslab.db | 数据库路径 |
 | `CAMPUSLAB_DATA_DIR` | ./data | 数据目录 |
@@ -31,7 +31,7 @@ CAMPUSLAB_INGEST_TOKEN=demo-secret python run.py
 ## 2. 私有预览（本地 / 内网）
 
 - 本地：直接访问 `http://127.0.0.1:8000/`。
-- 内网真机联调：服务监听 `0.0.0.0`，ESP32 用 `http://<电脑局域网IP>:8000` 上报；确保同一 Wi-Fi 且防火墙放行端口。
+- 内网真机联调：在可信局域网显式设置 `CAMPUSLAB_HOST=0.0.0.0`，并启用设备令牌，ESP32 用 `http://<电脑局域网IP>:8000` 上报；确保同一 Wi-Fi 且防火墙放行端口。
 - 如需临时内网穿透/预览，可用你自己已有的环境工具；本任务不代为开通公网资源。
 
 ## 3. 华为云 ECS 部署步骤（准备，未执行）

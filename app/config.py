@@ -13,7 +13,7 @@ DB_PATH = os.environ.get("CAMPUSLAB_DB", os.path.join(DATA_DIR, "campuslab.db"))
 # 设备上报令牌（可选）。未设置时演示模式不校验；生产应通过环境变量注入。
 INGEST_TOKEN = os.environ.get("CAMPUSLAB_INGEST_TOKEN", "").strip()
 
-HOST = os.environ.get("CAMPUSLAB_HOST", "0.0.0.0")
+HOST = os.environ.get("CAMPUSLAB_HOST", "127.0.0.1")
 PORT = int(os.environ.get("CAMPUSLAB_PORT", "8000"))
 
 # 阈值默认初值（可被设置表覆盖）
